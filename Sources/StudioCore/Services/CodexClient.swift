@@ -52,7 +52,10 @@ public struct CodexEvent: Sendable {
     }
 
     public func connect(path: String = "", workingDirectory: URL, disabledMCP: Set<String> = []) async throws {
-        let installation = try CodexInstallation.find(override: path)
+        let installation = try await Task.detached(priority: .userInitiated) {
+            try CodexInstallation.find(override: path)
+        }.value
+        try Task.checkCancellation()
         var args = ["app-server", "--listen", "stdio://"]
         for name in disabledMCP.sorted() where Self.supportsMCPOverride(name) {
             args += ["-c", "mcp_servers.\(name).enabled=false"]
@@ -86,7 +89,7 @@ public struct CodexEvent: Sendable {
         }
         do {
             let reply = try await request("initialize", [
-                "clientInfo": ["name": "somnis_studio", "title": "SOMNIS Studio", "version": "1.0.0"],
+                "clientInfo": ["name": "somnis_studio", "title": "SOMNIS Studio", "version": "1.1.0"],
                 "capabilities": ["experimentalApi": true, "requiredHumanApproval": true,
                                  "requestAttestation": false, "explicitGatewayOauth": true]
             ], timeout: 30)

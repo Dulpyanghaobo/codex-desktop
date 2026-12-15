@@ -2,6 +2,26 @@ import AppKit
 import StudioCore
 
 extension StudioStore {
+    func pasteImage(_ session: ChatSession, from pasteboard: NSPasteboard = .general) {
+        guard !session.starting, !session.preparingImage, selected === session else { return }
+        guard session.attachments.count < 12 else { session.error = "每次最多添加 12 个附件。"; return }
+        let types: [NSPasteboard.PasteboardType] = [.png, .init("public.jpeg"), .init("org.webmproject.webp"), .tiff]
+        guard let type = pasteboard.availableType(from: types), let bytes = pasteboard.data(forType: type) else {
+            session.error = "剪贴板里没有图片。可以复制截图，或选择「添加图片或文件」。"
+            return
+        }
+        session.preparingImage = true
+        Task {
+            defer { session.preparingImage = false }
+            do {
+                let image = try await GeneratedImage.pastedPreview(bytes)
+                session.error = nil
+                session.referenceImage = image
+                if selected === session { focusRequest += 1 }
+            } catch { session.error = error.localizedDescription }
+        }
+    }
+
     func preview(_ link: URL) {
         guard let session = selected else { return }
         do {
@@ -33,7 +53,9 @@ extension StudioStore {
                 guard !components.contains(where: ProjectScope.isPrivate) else { throw StudioError("已跳过私有文件。") }
                 let props = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
                 guard props.isRegularFile == true else { throw StudioError("请拖入普通文件，或按 ⌘O 添加项目。") }
-                guard session.attachments.count + outside.count < 12 else { throw StudioError("每次最多添加 12 个附件。") }
+                guard session.attachments.count + outside.count + (session.referenceImage == nil ? 0 : 1) < 12 else {
+                    throw StudioError("每次最多添加 12 个附件。")
+                }
                 if ProjectEntry.kind(file) == .image && (props.fileSize ?? Int.max) > ProjectFiles.imageInputLimit {
                     throw StudioError("图片超过 20 MiB，请先缩小后再添加。")
                 }

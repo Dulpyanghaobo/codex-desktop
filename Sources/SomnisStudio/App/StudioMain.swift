@@ -36,30 +36,51 @@ import StudioCore
                 Button("添加项目…") { studio.pickProject() }.keyboardShortcut("o")
             }
             CommandGroup(replacing: .appSettings) {
-                Button("设置…") { studio.settingsOpen = true }.keyboardShortcut(",")
+                Button("设置…") { studio.openSettings(studio.settingsPage) }.keyboardShortcut(",")
+                Button("账户用量与额度") { studio.openSettings() }
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
             }
             CommandMenu("任务") {
-                Button("聚焦输入框") { studio.focusRequest += 1 }.keyboardShortcut("l")
+                Button("聚焦输入框") { studio.closeSettings() }.keyboardShortcut("l")
                     .disabled(studio.selected == nil)
+                Button("搜索会话") { studio.settingsOpen = false; studio.searchRequest += 1 }.keyboardShortcut("f", modifiers: [.command, .shift])
+                    .disabled(studio.projects.isEmpty)
                 Button("停止当前任务") {
                     if let session = studio.selected { studio.stop(session) }
                 }.keyboardShortcut(".").disabled(studio.selected?.busy != true)
                 Divider()
+                ForEach([ComposerAction.image, .goal, .plan]) { action in
+                    Button(action.title) {
+                        if let session = studio.selected { studio.perform(action, in: session) }
+                    }.disabled(studio.selected == nil || studio.selected?.starting == true)
+                }
+                Divider()
                 Button("添加图片或文件…") {
-                    if let session = studio.selected { studio.pickFiles(session) }
+                    if let session = studio.selected { studio.perform(.attach, in: session) }
                 }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(studio.selected == nil)
+                Button("粘贴图片") {
+                    if let session = studio.selected { studio.perform(.paste, in: session) }
+                }.keyboardShortcut("v", modifiers: [.command, .option]).disabled(studio.selected == nil)
+                Button("引用项目文件…") {
+                    if let session = studio.selected { studio.perform(.files, in: session) }
+                }.keyboardShortcut("p", modifiers: [.command, .shift]).disabled(studio.selected == nil)
                 Button("Skills、MCP 和常用提示词…") { studio.library = .skills }
                     .keyboardShortcut("k").disabled(studio.selected == nil)
                 Divider()
                 Button("分支与 Worktree…") { studio.gitOpen = true }
                     .keyboardShortcut("b", modifiers: [.command, .option])
                     .disabled(studio.selected.map { !studio.canIsolate($0) } ?? true)
-                Button("显示或隐藏开发详情") { studio.inspectorOpen.toggle() }
+                Button("显示或隐藏开发详情") { studio.settingsOpen = false; studio.inspectorOpen.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option]).disabled(studio.selected == nil)
-                Button("刷新项目") {
-                    if let space = studio.project { Task { await studio.refresh(space) } }
-                    studio.refreshRequest += 1
-                }.keyboardShortcut("r").disabled(studio.project == nil)
+                if studio.settingsOpen {
+                    Button("刷新账户用量") { studio.refreshUsage(activity: true) }
+                        .keyboardShortcut("r").disabled(!studio.canReadAccount)
+                } else {
+                    Button("刷新项目") {
+                        if let space = studio.project { Task { await studio.refresh(space) } }
+                        studio.refreshRequest += 1
+                    }.keyboardShortcut("r").disabled(studio.project == nil)
+                }
             }
             SidebarCommands()
         }
@@ -75,8 +96,12 @@ import StudioCore
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        studio?.selected?.unread = false
+        if studio?.settingsOpen == false { studio?.selected?.unread = false }
         studio?.refreshBadge()
+        if let studio {
+            studio.refreshUsage(ifOlderThan: 120, activity: studio.settingsOpen && studio.settingsPage == .usage)
+            Task { await studio.refreshModels(ifOlderThan: 300) }
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -88,6 +113,7 @@ import StudioCore
         let thread = response.notification.request.content.userInfo["thread"] as? String
         await MainActor.run {
             if let thread, let session = studio?.sessions.first(where: { $0.threadID == thread }) {
+                studio?.settingsOpen = false
                 studio?.select(session)
             }
             NSApp.activate(ignoringOtherApps: true)

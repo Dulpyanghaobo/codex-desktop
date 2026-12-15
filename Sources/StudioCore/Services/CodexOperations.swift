@@ -18,24 +18,43 @@ extension CodexClient {
     }
 
     public func models() async throws -> [CodexModel] {
-        try await allPages("model/list", params: ["limit": 100, "includeHidden": false]).compactMap(CodexModel.init)
+        var ids = Set<String>()
+        return try await allPages("model/list", params: ["limit": 100, "includeHidden": false])
+            .compactMap(CodexModel.init).filter { ids.insert($0.id).inserted }
     }
 
-    public func threads(in directory: URL, cursor: String? = nil, only threadID: String? = nil) async throws -> (data: [ThreadSummary], next: String?) {
+    public func features() async -> ServerFeatures {
+        async let modes = try? request("collaborationMode/list", timeout: 15)
+        async let provider = try? request("modelProvider/capabilities/read", timeout: 15)
+        async let profile = try? allPages("permissionProfile/list", params: ["limit": 100])
+        async let flags = try? allPages("experimentalFeature/list", params: ["limit": 1000])
+        let (presets, capabilities, profiles, features) = await (modes, provider, profile, flags)
+        func flag(_ name: String) -> Bool? { features?.first { $0["name"].string == name }?["enabled"].bool }
+        return ServerFeatures(plans: presets?["data"].array.contains(where: { $0["mode"] == "plan" }) == true,
+                              goals: flag("goals") == true,
+                              images: capabilities?["imageGeneration"].bool == true && flag("image_generation") != false,
+                              fullAccess: profiles?.contains(where: { $0["id"] == ":danger-full-access" && $0["allowed"] == true }) == true)
+    }
+
+    public func threads(in directory: URL, cursor: String? = nil, only threadID: String? = nil,
+                        archived: Bool = false) async throws -> (data: [ThreadSummary], next: String?) {
         var params: [String: JSON] = ["cwd": .string(directory.path), "currentAccountOnly": true,
                                       "limit": 40, "sortKey": "updated_at", "sortDirection": "desc",
                                       "sourceKinds": ["cli", "vscode", "appServer", "exec", "unknown"]]
         if let cursor { params["cursor"] = .string(cursor) }
+        if archived { params["archived"] = true }
         if let threadID { params["includedThreadIds"] = [.string(threadID)] }
         let response = try await request("thread/list", .object(params))
-        let rows = response["data"].array.compactMap(ThreadSummary.init).filter { ProjectScope.matches($0.cwd, directory) }
+        let rows = await Task.detached(priority: .userInitiated) {
+            response["data"].array.compactMap(ThreadSummary.init).filter { ProjectScope.matches($0.cwd, directory) }
+        }.value
         return (rows, response["nextCursor"].string)
     }
 
     @discardableResult
     public func openThread(in directory: URL, model: String?, access: AccessMode, resume id: String? = nil) async throws -> ThreadSummary {
         var params: [String: JSON] = [
-            "cwd": .string(directory.path), "approvalPolicy": "untrusted", "approvalsReviewer": "user",
+            "cwd": .string(directory.path), "approvalPolicy": access.approvalPolicy, "approvalsReviewer": "user",
             "permissions": .string(permissions.id(for: access)), "runtimeWorkspaceRoots": [.string(directory.path)],
             "config": permissions.configuration(executable: executable)
         ]
@@ -53,7 +72,7 @@ extension CodexClient {
 
     public func history(thread: String, cursor: String? = nil) async throws -> (turns: [JSON], next: String?) {
         var params: [String: JSON] = ["threadId": .string(thread), "sortDirection": "desc",
-                                      "itemsView": "full", "limit": 20]
+                                      "itemsView": "full", "limit": 10]
         if let cursor { params["cursor"] = .string(cursor) }
         let response = try await request("thread/turns/list", .object(params), timeout: 60)
         return (Array(response["data"].array.reversed()), response["nextCursor"].string)
@@ -63,12 +82,22 @@ extension CodexClient {
         _ = try await request("thread/name/set", ["threadId": .string(thread), "name": .string(title)])
     }
 
-    public func send(thread: String, input: [JSON], model: CodexModel, effort: String?, access: AccessMode) async throws -> String {
+    public func setAccess(thread: String, access: AccessMode) async throws {
+        _ = try await request("thread/settings/update", [
+            "threadId": .string(thread), "approvalPolicy": access.approvalPolicy, "approvalsReviewer": "user",
+            "permissions": .string(permissions.id(for: access))
+        ])
+    }
+
+    public func send(thread: String, input: [JSON], model: CodexModel, effort: String?, access: AccessMode,
+                     mode: TaskMode? = nil, tierForTurn: String? = nil) async throws -> String {
         guard !input.isEmpty else { throw StudioError("请输入任务。") }
         var params: [String: JSON] = [
             "threadId": .string(thread), "input": .array(input), "model": .string(model.id),
-            "approvalPolicy": "untrusted", "approvalsReviewer": "user", "permissions": .string(permissions.id(for: access))
+            "approvalPolicy": access.approvalPolicy, "approvalsReviewer": "user", "permissions": .string(permissions.id(for: access))
         ]
+        if let mode { params["collaborationMode"] = mode.collaboration(model: model.id, effort: model.effort(effort)) }
+        if let tier = try model.validateTier(tierForTurn) { params["serviceTierForTurn"] = tier }
         if let level = model.effort(effort) { params["effort"] = .string(level) }
         let response = try await request("turn/start", .object(params), timeout: 90)
         guard let id = response["turn"]["id"].string else { throw StudioError("缺少任务编号。") }
@@ -99,9 +128,10 @@ extension CodexClient {
     /// Install the current selection on the live thread before activating it.
     public func configureGoal(thread: String, model: CodexModel, effort: String?, access: AccessMode) async throws {
         var params: [String: JSON] = [
-            "threadId": .string(thread), "model": .string(model.id), "approvalPolicy": "untrusted",
+            "threadId": .string(thread), "model": .string(model.id), "approvalPolicy": access.approvalPolicy,
             "approvalsReviewer": "user", "permissions": .string(permissions.id(for: access))
         ]
+        params["collaborationMode"] = TaskMode.standard.collaboration(model: model.id, effort: model.effort(effort))
         if let level = model.effort(effort) { params["effort"] = .string(level) }
         _ = try await request("thread/settings/update", .object(params))
     }
@@ -123,6 +153,22 @@ extension CodexClient {
     public func skills(in directory: URL, reload: Bool = false) async throws -> [JSON] {
         let reply = try await request("skills/list", ["cwds": [.string(directory.path)], "forceReload": .bool(reload)])
         return reply["data"].array.filter { ProjectScope.matches($0["cwd"].string, directory) }.flatMap { $0["skills"].array }
+    }
+
+    public func findFiles(_ query: String, in directory: URL, token: String) async throws -> [ProjectEntry] {
+        guard try ProjectScope.directory(directory).path == directory.path else {
+            throw StudioError("项目路径已改变，请重新添加。")
+        }
+        if query.isEmpty {
+            return try await ProjectFiles.contents(directory, in: directory).filter { !$0.directory }
+        }
+        let result = try await request("fuzzyFileSearch", [
+            "query": .string(query), "roots": [.string(directory.path)], "cancellationToken": .string(token)
+        ], timeout: 12)
+        try Task.checkCancellation()
+        return await Task.detached(priority: .userInitiated) {
+            ProjectFiles.matches(result["files"].array, in: directory)
+        }.value
     }
 
     public func mcpServers(thread: String?) async throws -> [JSON] {

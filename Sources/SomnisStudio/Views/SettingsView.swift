@@ -1,59 +1,223 @@
 import SwiftUI
 import StudioCore
 
+enum SettingsGroup: String, CaseIterable {
+    case profile = "个人资料", account = "账户", app = "应用", privacy = "数据与隐私", integrations = "集成", coding = "编程"
+}
+
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case profile, security, account, parental, safety, usage, billing
+    case general, appearance, notifications, voice, personalization, pets, keyboard
+    case archived, storage, data, plugins, passwords, browser, cloud, connections
+    var id: String { rawValue }
+
+    var info: (group: SettingsGroup, title: String, icon: String, keywords: String) {
+        switch self {
+        case .profile: (.profile, "个人资料", "person.crop.circle", "profile email 邮箱 身份")
+        case .security: (.account, "安全与登录", "lock.shield", "security and login MFA 认证 验证")
+        case .account: (.account, "账户", "person.crop.circle", "account 账号 计划 套餐 workspace")
+        case .parental: (.account, "家长控制", "figure.and.child.holdinghands", "parental controls")
+        case .safety: (.account, "安全与健康", "shield", "safety & wellbeing 内容")
+        case .usage: (.account, "用量", "gauge.with.dots.needle.67percent", "usage limits quota 额度 限额 token 余额 周 重置 用量 积分 credits 剩余")
+        case .billing: (.account, "账单", "creditcard", "billing 发票 付款 订阅 积分")
+        case .general: (.app, "通用", "gearshape", "general 模型 启动 连接 进程 路径 CLI App Server 权限 YOLO")
+        case .appearance: (.app, "外观", "circle.lefthalf.filled", "appearance theme 主题 深色 浅色")
+        case .notifications: (.app, "通知", "bell", "notifications 任务 提醒 声音")
+        case .voice: (.app, "语音", "waveform", "voice 音色 声音")
+        case .personalization: (.app, "个性化", "slider.horizontal.3", "personalization 记忆 memory 常用提示词 prompts Skills")
+        case .pets: (.app, "宠物", "pawprint", "pets 桌面")
+        case .keyboard: (.app, "键盘", "keyboard", "keyboard 快捷键 发送 回车")
+        case .archived: (.privacy, "已归档的会话", "archivebox", "archived chats 还原 聊天 历史")
+        case .storage: (.privacy, "ChatGPT 存储", "internaldrive", "storage 本地 数据")
+        case .data: (.privacy, "数据控制", "hand.raised", "data controls privacy 隐私")
+        case .plugins: (.integrations, "插件", "puzzlepiece.extension", "plugins skills 已安装")
+        case .passwords: (.integrations, "密码", "key", "passwords 密钥")
+        case .browser: (.integrations, "浏览器", "globe", "browser 网页")
+        case .cloud: (.integrations, "云端计算机", "cloud", "cloud computer 云电脑")
+        case .connections: (.coding, "连接", "point.3.connected.trianglepath.dotted", "connections MCP apps 应用 连接器")
+        }
+    }
+
+    func matches(_ text: String) -> Bool {
+        let terms = text.split(whereSeparator: \.isWhitespace)
+        let item = info
+        let keywords = "\(item.group.rawValue) \(item.title) \(item.keywords)"
+        return terms.allSatisfy { keywords.localizedCaseInsensitiveContains(String($0)) }
+    }
+}
+
 struct SettingsView: View {
     @Environment(StudioStore.self) private var studio
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("appearance") private var appearance = "system"
-    @AppStorage("codexPath") private var path = ""
+    @State private var query = ""
+    @FocusState private var searching: Bool
+
+    private var results: [SettingsPage] { SettingsPage.allCases.filter { $0.matches(query) } }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("设置").font(.title2.bold())
-                Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
-            }.padding(20)
-            Divider()
-            Form {
-                Section("通用") {
-                    Picker("外观", selection: $appearance) {
-                        Text("跟随系统").tag("system")
-                        Text("浅色").tag("light")
-                        Text("深色").tag("dark")
-                    }.pickerStyle(.segmented)
-                    Toggle("任务完成通知", isOn: Binding(get: { studio.notificationsEnabled },
-                        set: { value in Task { await studio.enableNotifications(value) } }))
+        GeometryReader { geometry in
+            split(maxSidebar: min(310, max(220, geometry.size.width * 0.25)))
+        }
+        .navigationTitle("SOMNIS Studio · 设置")
+        .onChange(of: studio.settingsPage) { _, page in if !page.matches(query) { query = "" } }
+    }
+
+    private func split(maxSidebar: CGFloat) -> some View {
+        HSplitView {
+            VStack(alignment: .leading, spacing: 13) {
+                Button(action: studio.closeSettings) {
+                    Label("返回工作区", systemImage: "arrow.left")
+                        .font(.body.weight(.medium)).frame(height: 26).contentShape(Rectangle())
                 }
-                Section("Codex App Server") {
-                    LabeledContent("账户", value: studio.auth?.type == "chatgpt" ? "ChatGPT" : studio.auth?.type ?? "未登录")
-                    LabeledContent("可见模型", value: "\(studio.models.count)")
-                    LabeledContent("进程", value: studio.connected ? studio.client.userAgent.components(separatedBy: " ").first ?? "已连接" : "未连接")
-                    LabeledContent("可执行文件") {
-                        Text(studio.client.executable).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+                .buttonStyle(.plain).padding(.leading, 19).padding(.top, 14)
+                .keyboardShortcut(.cancelAction).help("返回工作区  Esc")
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索设置", text: $query).textFieldStyle(.plain).focused($searching)
+                        .onSubmit { if let page = results.first { studio.settingsPage = page; searching = false } }
+                        .onExitCommand { if query.isEmpty { studio.closeSettings() } else { query = "" } }
+                    if !query.isEmpty {
+                        IconAction(icon: "xmark.circle.fill", title: "清除搜索", size: 16) { query = "" }
                     }
-                    HStack {
-                        TextField("指定路径", text: $path, prompt: Text("自动查找"))
-                        Button("选择…") {
-                            let panel = NSOpenPanel()
-                            panel.canChooseDirectories = false
-                            if panel.runModal() == .OK, let url = panel.url { path = url.path }
+                }
+                .padding(.horizontal, 10).frame(height: 30)
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9))
+                .padding(.horizontal, 12)
+                navigation
+                if let first = studio.waiting.first {
+                    Button("查看等待审批的任务", systemImage: "hand.raised.fill") {
+                        studio.closeSettings()
+                        studio.select(first)
+                    }.buttonStyle(.plain).foregroundStyle(.orange).padding(.leading, 18).padding(.bottom, 14)
+                }
+            }
+            .frame(minWidth: 201, idealWidth: min(246, maxSidebar), maxWidth: maxSidebar, maxHeight: .infinity, alignment: .top)
+            .background(Color(nsColor: .windowBackgroundColor))
+
+            detail
+                .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .textBackgroundColor))
+        }
+    }
+
+    private var navigation: some View {
+        let pages = results
+        return ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if pages.isEmpty {
+                        Text("没有匹配的设置").foregroundStyle(.secondary).padding(.horizontal, 10)
+                    }
+                    ForEach(SettingsGroup.allCases, id: \.self) { group in
+                        let groupPages = pages.filter { $0.info.group == group }
+                        if !groupPages.isEmpty {
+                            Text(group.rawValue)
+                                .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                                .padding(.leading, 10).padding(.top, group == pages.first?.info.group ? 1 : 15)
+                                .padding(.bottom, 5)
+                            ForEach(groupPages) { page in
+                                SettingsLink(page: page).id(page)
+                            }
                         }
                     }
-                    Button("应用并重新连接") { Task { await studio.connect() } }
-                        .disabled(studio.connecting || !studio.running.isEmpty)
-                    if !studio.disabledMCP.isEmpty {
-                        Button("移除 Studio 的 MCP 停用设置并重连") {
-                            studio.disabledMCP = []
-                            Task { await studio.connect() }
-                        }.disabled(studio.connecting || !studio.running.isEmpty)
+                }.padding(.horizontal, 10).padding(.bottom, 18)
+            }
+            .onChange(of: studio.settingsPage, initial: true) { old, page in
+                if old != page || page != .usage { reader.scrollTo(page) }
+            }
+            .onChange(of: query) { _, text in
+                if let first = pages.first, !text.isEmpty { reader.scrollTo(first, anchor: .top) }
+            }
+        }
+    }
+
+    private var detail: some View {
+        let page = studio.settingsPage
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(spacing: 12) {
+                    Text(page.info.title).font(.system(size: 24, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if page == .usage { UsageActions() }
+                }
+                if page == .usage { AccountUsageView() }
+                else {
+                    SettingsContent(page: page)
+                        .labeledContentStyle(SettingsRowStyle())
+                }
+            }
+            .frame(maxWidth: 755, alignment: .leading)
+            .padding(.horizontal, 36).padding(.top, 30).padding(.bottom, 42)
+            .frame(maxWidth: .infinity)
+        }
+        .id(page)
+    }
+}
+
+private struct SettingsRowStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            configuration.label.fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 10)
+            configuration.content
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(.secondary)
+        }.frame(minHeight: 21)
+    }
+}
+
+private struct SettingsLink: View {
+    @Environment(StudioStore.self) private var studio
+    let page: SettingsPage
+    @State private var hovering = false
+
+    var body: some View {
+        let item = page.info
+        let selected = page == studio.settingsPage
+        Button { studio.settingsPage = page } label: {
+            HStack(spacing: 9) {
+                if page == .profile {
+                    Image(systemName: "person.crop.circle.fill").font(.title2).foregroundStyle(.secondary)
+                    Text(studio.accountTitle)
+                    if let plan = studio.planName {
+                        Text(plan).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     }
+                } else {
+                    Image(systemName: item.icon).frame(width: 19)
+                    Text(item.title).fontWeight(selected ? .medium : .regular)
                 }
-                Section("权限") {
-                    Text("沿用本机 Codex 登录。新任务默认允许项目内编辑，其他来源的会话默认只读。命令只可访问项目和必要的开发工具。额外授权需逐次确认。Studio 不会写入 Codex 配置或保存登录凭证。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }.formStyle(.grouped)
-        }.frame(width: 525, height: 560)
+                Spacer(minLength: 0)
+            }
+            .lineLimit(1).padding(.horizontal, 10).frame(height: 32).contentShape(Rectangle())
+            .background(.primary.opacity(selected ? 0.095 : hovering ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain).onHover { hovering = $0 }
+        .accessibilityLabel(item.title).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct SettingsSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if !title.isEmpty {
+                Text(title).font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            }
+            content()
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct SettingsNote: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.callout).lineSpacing(3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }

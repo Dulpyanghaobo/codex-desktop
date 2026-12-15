@@ -32,7 +32,7 @@ final class SandboxTests: XCTestCase {
     func testProfilesArePerClientAndLimitedToTheProject() {
         let permissions = SessionPermissions()
         let config = permissions.configuration(executable: "/test/binary")
-        for mode in AccessMode.allCases {
+        for mode in AccessMode.protectedModes {
             let id = permissions.id(for: mode)
             XCTAssertNotEqual(id, SessionPermissions().id(for: mode))
             let profile = config["permissions"][id]
@@ -87,7 +87,7 @@ final class SandboxTests: XCTestCase {
         }
         do {
             try await client.start(binary, workingDirectory: parent, arguments: args)
-            for mode in AccessMode.allCases {
+            for mode in AccessMode.protectedModes {
                 let inside = try await run(["/bin/cat", "sample"], mode: mode)
                 XCTAssertEqual(inside["stdout"], "allowed")
                 for name in ["../sibling", ".env"] {

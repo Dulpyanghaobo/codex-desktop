@@ -4,8 +4,10 @@ import StudioCore
 struct Sidebar: View {
     @Environment(StudioStore.self) private var studio
     @State private var search = ""
+    @FocusState private var searching: Bool
     @State private var pendingRemoval: ProjectSpace?
     @State private var pendingRename: ChatSession?
+    @State private var pendingArchive: ChatSession?
     @State private var name = ""
 
     var body: some View {
@@ -17,6 +19,9 @@ struct Sidebar: View {
                     HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("筛选会话", text: $search).textFieldStyle(.plain)
+                            .focused($searching).help("搜索会话  ⇧⌘F")
+                            .onChange(of: studio.searchRequest) { _, _ in searching = true }
+                            .onExitCommand { search = ""; studio.focusRequest += 1 }
                         if !search.isEmpty { IconAction(icon: "xmark.circle.fill", title: "清除筛选", size: 16) { search = "" } }
                     }
                     .font(.callout).padding(.horizontal, 10).frame(height: 29)
@@ -45,18 +50,25 @@ struct Sidebar: View {
                 }.padding(.horizontal, 11).padding(.vertical, 20)
             }
             Divider().padding(.horizontal, 15)
+            QuotaShortcut()
+                .padding(.horizontal, 10).padding(.top, 6)
             HStack(spacing: 9) {
                 connection
                 Spacer(minLength: 6)
-                IconAction(icon: "gearshape", title: "设置  ⌘,", size: 28) { studio.settingsOpen = true }
+                IconAction(icon: "gearshape", title: "设置  ⌘,", size: 28) { studio.openSettings(studio.settingsPage) }
             }
-            .padding(.horizontal, 17).padding(.vertical, 12)
+            .padding(.horizontal, 17).padding(.bottom, 9)
         }
         .alert("从侧栏移除项目？", isPresented: Binding(get: { pendingRemoval != nil },
                 set: { if !$0 { pendingRemoval = nil } }), presenting: pendingRemoval) { space in
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { studio.remove(space) }
         } message: { space in Text("保留 \(space.name) 的本地文件和 Codex 历史。未发送的草稿将丢失。") }
+        .alert("归档会话？", isPresented: Binding(get: { pendingArchive != nil },
+                set: { if !$0 { pendingArchive = nil } }), presenting: pendingArchive) { session in
+            Button("取消", role: .cancel) {}
+            Button("归档") { Task { await studio.archive(session) } }
+        } message: { session in Text("「\(session.displayTitle)」会从 Codex 的会话列表移入归档，可在设置中恢复。") }
         .alert("重命名会话", isPresented: Binding(get: { pendingRename != nil },
                 set: { if !$0 { pendingRename = nil } }), presenting: pendingRename) { session in
             TextField("会话名称", text: $name)
@@ -83,7 +95,8 @@ struct Sidebar: View {
     @ViewBuilder private func section(_ space: ProjectSpace) -> some View {
         let sessions = space.sessions.filter {
             (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || space.name.localizedCaseInsensitiveContains(search))
-                && ($0.threadID != nil || $0 === studio.selected || $0.active || !$0.draft.isEmpty || !$0.attachments.isEmpty)
+                && ($0.threadID != nil || $0 === studio.selected || $0.active || !$0.draft.isEmpty || !$0.attachments.isEmpty ||
+                    $0.referenceImage != nil || $0.skill != nil || !$0.goalDraft.isEmpty)
         }
         if search.isEmpty || !sessions.isEmpty {
             HStack(spacing: 5) {
@@ -118,6 +131,8 @@ struct Sidebar: View {
                                 .disabled(session.threadID == nil || !studio.connected)
                             Button("重新载入历史") { Task { await studio.loadHistory(session) } }
                                 .disabled(session.threadID == nil || session.busy || !studio.connected)
+                            Button("归档…", systemImage: "archivebox") { pendingArchive = session }
+                                .disabled(!studio.canArchive(session))
                             if session.busy { Button("停止任务") { studio.stop(session) } }
                         }
                 }

@@ -143,7 +143,7 @@ struct LibraryView: View {
                 Button(enabled ? "使用" : "已停用") {
                     session.skill = skill
                     dismiss()
-                    studio.focusRequest += 1
+                    studio.closeSettings()
                 }.disabled(!enabled || path.isEmpty || session.starting)
             }
             if i != rows.indices.last { Divider() }
@@ -237,7 +237,7 @@ private struct PromptLibrary: View {
                         save()
                         session.draft += (session.draft.isEmpty ? "" : "\n") + draft.body
                         dismiss()
-                        studio.focusRequest += 1
+                        studio.closeSettings()
                     }.buttonStyle(.borderedProminent).disabled(!valid || session.starting)
                 }
             }.padding(17)

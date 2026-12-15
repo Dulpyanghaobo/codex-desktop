@@ -4,12 +4,19 @@ import StudioCore
 
 @MainActor @Observable final class StudioStore {
     let client = CodexClient()
+    let usage = AccountStore()
     let dataDirectory: URL
     let preferences: UserDefaults
     var projects: [ProjectSpace] = []
     var prompts: [SavedPrompt] = []
     var selected: ChatSession?
     var models: [CodexModel] = []
+    var features = ServerFeatures()
+    var capabilitiesLoaded = false
+    var refreshingModels = false
+    var modelError: String?
+    var lastModelRefresh: Date?
+    var accountWarning: String?
     var auth: AccountStatus?
     var state: ConnectionState = .offline
     var connecting = false
@@ -24,7 +31,13 @@ import StudioCore
     var focusRequest = 0
     var refreshRequest = 0
     var settingsOpen = false
+    var settingsPage = SettingsPage.usage
     var library: LibraryTab?
+    var goalEditor: ChatSession?
+    var fileSearch: ChatSession?
+    var fileQuery = ""
+    var fullAccessRequest: ChatSession?
+    var searchRequest = 0
     var gitOpen = false
     var pinned: Set<String> {
         didSet { preferences.set(pinned.sorted(), forKey: "pinnedSkills") }
@@ -39,6 +52,8 @@ import StudioCore
     }
     private var startup = false
     private var damagedIndex = false
+    @ObservationIgnored var generation = 0
+    @ObservationIgnored var sessionsByThread: [String: ChatSession] = [:]
 
     var project: ProjectSpace? { projects.first { $0.root == selected?.root } }
     var sessions: [ChatSession] { projects.flatMap(\.sessions) }
@@ -47,21 +62,28 @@ import StudioCore
     var connected: Bool { state == .ready && !connecting }
     var canSend: Bool {
         guard let selected else { return false }
-        return connected && !closing && !changingRepository && !selected.busy && !selected.loading &&
-            auth?.needsLogin == false && model(for: selected) != nil &&
-            (!selected.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !selected.attachments.isEmpty)
+        return connected && !closing && !changingRepository && !selected.busy && !selected.loading && !selected.archiving &&
+            auth?.needsLogin != true && model(for: selected) != nil && selected.loaded && !selected.preparingImage &&
+            (selected.access != .fullAccess || features.fullAccess) &&
+            (!selected.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                (!selected.attachments.isEmpty && selected.mode == .standard))
     }
 
-    init() {
+    convenience init() {
         #if STUDIO_UI_TESTING
-        dataDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("studio.somnis.mac.qa", isDirectory: true)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("studio.somnis.mac.qa", isDirectory: true)
         #else
-        dataDirectory = URL.applicationSupportDirectory.appendingPathComponent("SOMNIS Studio", isDirectory: true)
+        let directory = URL.applicationSupportDirectory.appendingPathComponent("SOMNIS Studio", isDirectory: true)
         #endif
-        preferences = UserDefaults.standard
-        pinned = Set(UserDefaults.standard.stringArray(forKey: "pinnedSkills") ?? [])
-        disabledMCP = Set(UserDefaults.standard.stringArray(forKey: "disabledMCP") ?? [])
-        notificationsEnabled = UserDefaults.standard.bool(forKey: "notifications")
+        self.init(directory: directory, preferences: .standard)
+    }
+
+    init(directory: URL, preferences: UserDefaults) {
+        dataDirectory = directory
+        self.preferences = preferences
+        pinned = Set(preferences.stringArray(forKey: "pinnedSkills") ?? [])
+        disabledMCP = Set(preferences.stringArray(forKey: "disabledMCP") ?? [])
+        notificationsEnabled = preferences.bool(forKey: "notifications")
         inspectorOpen = preferences.bool(forKey: "inspector")
         inspectorSection = InspectorSection(rawValue: preferences.string(forKey: "inspectorSection") ?? "") ?? .files
         do {
@@ -80,6 +102,15 @@ import StudioCore
             self.state = state
             switch state {
             case .failed, .offline:
+                self.generation += 1
+                self.usage.clear()
+                self.auth = nil
+                self.fullAccessRequest = nil
+                self.goalEditor = nil
+                self.fileSearch = nil
+                self.refreshingModels = false
+                self.capabilitiesLoaded = false
+                self.features = ServerFeatures()
                 self.sessions.forEach { $0.resetConnection() }
                 self.refreshBadge()
             default: break
@@ -116,33 +147,119 @@ import StudioCore
         connecting = true
         if !damagedIndex { banner = nil }
         auth = nil
+        accountWarning = nil
+        modelError = nil
+        lastModelRefresh = nil
         models = []
-        let last = preferences.string(forKey: "selectedThread")
+        let last = preferences.bool(forKey: "startInNewTask") && selected?.threadID == nil
+            ? nil : preferences.string(forKey: "selectedThread")
         let previous = selected
         do {
             try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try await client.connect(path: preferences.string(forKey: "codexPath") ?? "", workingDirectory: dataDirectory, disabledMCP: disabledMCP)
-            async let status = client.account()
-            async let available = client.models()
-            (auth, models) = try await (status, available)
-            if auth?.needsLogin == true { banner = "请先在终端使用 codex login 登录，再重新连接。" }
-            else if models.isEmpty { banner = "当前账户未返回可见模型，请检查 Codex 后重新连接。" }
+            guard !closing, client.state == .ready else { connecting = false; return }
             connecting = false
-            for session in sessions { normalizeModel(session) }
-            if let project {
-                await refresh(project, restoring: last)
-                if selected === previous {
-                    if let last, let session = project.sessions.first(where: { $0.threadID == last }) {
-                        select(session)
-                    } else if let previous, previous.threadID != nil { select(previous) }
-                }
-            }
-            for other in projects where other !== project { await refresh(other) }
+            generation += 1
+            let current = generation
+            Task { await refreshModels() }
+            Task { await loadCapabilities(current) }
+            refreshAccount()
+            Task { await restoreProjects(previous: previous, last: last, current: current) }
         } catch {
             connecting = false
             if case .failed = state {} else {
                 if client.state == .ready { await client.disconnect() }
                 state = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func restoreProjects(previous: ChatSession?, last: String?, current: Int) async {
+        let priority = project
+        if let priority {
+            await refresh(priority, restoring: last)
+            guard generation == current else { return }
+            if selected === previous, let previous, !previous.busy, previous.draft.isEmpty,
+               previous.attachments.isEmpty, previous.mode == .standard, previous.access != .fullAccess,
+               previous.skill == nil, previous.referenceImage == nil, goalEditor == nil {
+                if let last, let match = priority.sessions.first(where: { $0.threadID == last }) {
+                    select(match)
+                } else if previous.threadID != nil { select(previous) }
+            } else if let previous, selected === previous, !previous.loaded { select(previous) }
+        }
+        let others = projects.filter { $0 !== priority }
+        for i in stride(from: 0, to: others.count, by: 3) {
+            guard generation == current, connected else { return }
+            let jobs = others[i..<min(i + 3, others.count)].map { space in Task { await refresh(space) } }
+            for job in jobs { await job.value }
+        }
+    }
+
+    func refreshModels(ifOlderThan age: TimeInterval = 0) async {
+        guard connected, !refreshingModels, !closing else { return }
+        if age > 0, let lastModelRefresh, Date().timeIntervalSince(lastModelRefresh) < age { return }
+        let current = generation
+        refreshingModels = true
+        defer { if generation == current { refreshingModels = false } }
+        do {
+            let updated = try await client.models()
+            guard generation == current else { return }
+            guard !updated.isEmpty else { throw StudioError("Codex 没有返回可见模型，请检查登录后刷新。") }
+            installCatalog(updated)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == current else { return }
+            modelError = error.localizedDescription
+        }
+    }
+
+    func installCatalog(_ updated: [CodexModel]) {
+        guard !updated.isEmpty else { return }
+        models = updated
+        modelError = nil
+        lastModelRefresh = Date()
+        for session in sessions where !session.busy {
+            if session.threadID == nil && !session.pickedModel && session.draft.isEmpty &&
+                session.attachments.isEmpty && session.referenceImage == nil && session.tierForTurn == nil {
+                session.modelID = ""
+                session.effort = ""
+            }
+            normalizeModel(session)
+        }
+    }
+
+    func loadCapabilities(_ current: Int) async {
+        let discovered = await client.features()
+        guard generation == current else { return }
+        features = discovered
+        capabilitiesLoaded = true
+    }
+
+    func refreshAccount() {
+        guard connected, !closing else { return }
+        let version = usage.version
+        Task { await readAccount(version) }
+        refreshUsage(activity: settingsOpen && settingsPage == .usage)
+    }
+
+    private func readAccount(_ version: Int) async {
+        for attempt in 0..<2 {
+            do {
+                let result = try await client.account()
+                guard usage.version == version else { return }
+                auth = result
+                accountWarning = nil
+                if result.needsLogin {
+                    usage.clear()
+                    banner = "请先在终端使用 codex login 登录，再重新连接。"
+                }
+                return
+            } catch {
+                guard usage.version == version else { return }
+                accountWarning = "暂时无法确认账户。请检查 Codex 登录状态后重试。"
+                if attempt == 0 { try? await Task.sleep(for: .seconds(2)) }
+                guard usage.version == version, connected else { return }
             }
         }
     }
@@ -156,12 +273,16 @@ import StudioCore
         let chosen = model(for: session) ?? models.first(where: { $0.id == saved })
             ?? models.first(where: \.isDefault) ?? models.first
         guard let chosen else { return }
+        if session.modelID != chosen.id { session.tierForTurn = nil }
         session.modelID = chosen.id
         let pref = session.effort.isEmpty ? preferences.string(forKey: "effort.\(chosen.id)") : session.effort
         session.effort = chosen.effort(pref) ?? ""
     }
 
     func choose(model: CodexModel, in session: ChatSession) {
+        guard !session.busy, models.contains(where: { $0.id == model.id }) else { return }
+        session.pickedModel = true
+        if model.id != session.modelID { session.tierForTurn = nil }
         session.modelID = model.id
         session.effort = ""
         preferences.set(model.id, forKey: "model")
@@ -170,7 +291,7 @@ import StudioCore
 
     func rememberAccess(_ session: ChatSession) {
         guard let id = session.threadID else { return }
-        preferences.set(session.access.rawValue, forKey: "access.\(id)")
+        preferences.set(session.access.restored.rawValue, forKey: "access.\(id)")
     }
 
     func pickProject() {
@@ -212,6 +333,9 @@ import StudioCore
     func remove(_ space: ProjectSpace) {
         guard !space.sessions.contains(where: \.busy) else { return }
         let current = project === space
+        for session in space.sessions {
+            if let thread = session.threadID { sessionsByThread[thread] = nil }
+        }
         projects.removeAll { $0 === space }
         if current {
             selected = nil
@@ -225,8 +349,11 @@ import StudioCore
     }
 
     func newTask(in space: ProjectSpace? = nil) {
+        settingsOpen = false
         guard let p = space ?? project ?? projects.first else { pickProject(); return }
-        let s = p.sessions.first(where: { $0.threadID == nil && !$0.starting && $0.draft.isEmpty && $0.attachments.isEmpty })
+        let s = p.sessions.first(where: { $0.threadID == nil && !$0.starting && $0.draft.isEmpty && $0.attachments.isEmpty &&
+            $0.skill == nil && $0.referenceImage == nil && $0.goalDraft.isEmpty && $0.access != .fullAccess &&
+            $0.tierForTurn == nil && $0.mode == .standard })
             ?? ChatSession(root: p.root)
         if !p.sessions.contains(where: { $0 === s }) { p.sessions.insert(s, at: 0) }
         select(s)
@@ -234,11 +361,12 @@ import StudioCore
     }
 
     func select(_ session: ChatSession) {
+        if selected !== session { selected?.popover = nil }
         selected = session
         project?.expanded = true
         session.unread = false
         refreshBadge()
-        normalizeModel(session)
+        if !session.busy { normalizeModel(session) }
         preferences.set(session.root.path, forKey: "selectedProject")
         preferences.set(session.threadID, forKey: "selectedThread")
         if !session.loaded && connected { Task { await loadHistory(session) } }
@@ -247,11 +375,13 @@ import StudioCore
 
     func refresh(_ space: ProjectSpace, more: Bool = false, restoring last: String? = nil) async {
         guard connected, !space.refreshing else { return }
+        let current = generation
         space.refreshing = true
         defer { space.refreshing = false }
         do {
             guard try ProjectScope.directory(space.root).path == space.id else { throw StudioError("项目路径已改变，请重新添加。") }
             let page = try await client.threads(in: space.root, cursor: more ? space.nextCursor : nil)
+            guard generation == current else { return }
             space.error = nil
             space.nextCursor = page.next
             var summaries = page.data
@@ -259,30 +389,39 @@ import StudioCore
                let saved = try? await client.threads(in: space.root, only: last).data.first(where: { $0.id == last }) {
                 summaries.append(saved)
             }
+            guard generation == current, projects.contains(where: { $0 === space }) else { return }
             for summary in summaries {
-                if let existing = space.sessions.first(where: { $0.threadID == summary.id }) {
+                if let existing = sessionsByThread[summary.id] {
                     if !existing.busy && !existing.loaded { existing.title = summary.title; existing.updated = summary.updated }
                 } else {
                     let session = ChatSession(root: space.root, summary: summary)
                     if let mode = preferences.string(forKey: "access.\(summary.id)").flatMap(AccessMode.init) {
-                        session.access = mode
+                        session.access = mode.restored
                     }
                     normalizeModel(session)
+                    sessionsByThread[summary.id] = session
                     space.sessions.append(session)
                 }
             }
             space.sessions.sort { $0.updated > $1.updated }
-        } catch { space.error = error.localizedDescription }
+        } catch { if current == generation { space.error = error.localizedDescription } }
     }
 
     func loadHistory(_ session: ChatSession, older: Bool = false) async {
         guard !session.loading, !session.active, let thread = session.threadID else { return }
         session.loading = true
+        let current = generation
         defer { session.loading = false }
         do {
             let page = try await client.history(thread: thread, cursor: older ? session.nextCursor : nil)
+            let initial = older ? session.transcript : Transcript()
+            let transcript = await Task.detached(priority: .userInitiated) {
+                var result = initial
+                result.prepend(page.turns)
+                return result
+            }.value
+            guard generation == current, !session.active, session.threadID == thread else { return }
             if !older {
-                session.transcript = Transcript()
                 switch page.turns.last?["status"].string {
                 case "completed": session.lastResult = "已完成"
                 case "interrupted": session.lastResult = "已停止"
@@ -290,12 +429,12 @@ import StudioCore
                 default: session.lastResult = ""
                 }
             }
-            session.transcript.prepend(page.turns)
+            session.transcript = transcript
             session.nextCursor = page.next
             session.loaded = true
             session.error = nil
             if !older { await loadGoal(session) }
-        } catch { session.error = error.localizedDescription }
+        } catch { if current == generation { session.error = error.localizedDescription } }
     }
 
     func loadGoal(_ session: ChatSession) async {

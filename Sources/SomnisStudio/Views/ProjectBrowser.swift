@@ -19,6 +19,8 @@ struct ProjectBrowser: View {
                     IconAction(icon: "chevron.left", title: "返回文件树") { session.previewFile = nil }
                     Text(file.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
                     Spacer()
+                    IconAction(icon: "paperclip", title: "添加到输入框") { studio.attach([file.url], to: session) }
+                        .disabled(session.starting || session.attachments.contains(file.url))
                     IconAction(icon: "arrow.up.left.and.arrow.down.right", title: "放大预览") { enlarged = file }
                     IconAction(icon: "folder", title: "在 Finder 中显示") {
                         NSWorkspace.shared.activateFileViewerSelecting([file.url])
@@ -96,6 +98,10 @@ private struct DirectoryRows: View {
                 .buttonStyle(.plain).onHover { hover = $0 ? file.id : nil }
                 .help(file.name)
                 .contextMenu {
+                    if !file.directory, let session = studio.selected, session.root == root {
+                        Button("添加到输入框", systemImage: "paperclip") { studio.attach([file.url], to: session) }
+                            .disabled(session.starting || session.attachments.contains(file.url))
+                    }
                     Button("复制相对路径") {
                         if let relative = try? ProjectScope.relative(file.url, in: root) { copyString(relative) }
                     }

@@ -45,7 +45,7 @@ final class ModelTests: XCTestCase {
     func testReadOnlyAndProjectPolicyAreRestricted() {
         XCTAssertEqual(AccessMode.readOnly.policy["type"], "readOnly")
         XCTAssertEqual(AccessMode.workspace.policy["type"], "workspaceWrite")
-        for mode in AccessMode.allCases {
+        for mode in AccessMode.protectedModes {
             XCTAssertEqual(mode.policy["networkAccess"], false)
             XCTAssertEqual(mode.policy["writableRoots"].array.count, 0)
         }

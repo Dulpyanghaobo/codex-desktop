@@ -1,7 +1,7 @@
 import Foundation
 
 public struct TranscriptItem: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Sendable { case user, assistant, command, patch, tool, plan, notice }
+    public enum Kind: String, Sendable { case user, assistant, command, patch, tool, plan, image, notice }
     public let turnID: String
     public let itemID: String
     public var id: String { turnID + "/" + itemID }
@@ -13,7 +13,9 @@ public struct TranscriptItem: Identifiable, Equatable, Sendable {
     public var duration: Int?
     public var exitCode: Int?
     public var isCommentary = false
+    public private(set) var repeatedInFinal = false
     public var summary: String?
+    public var image: GeneratedImage?
 
     public init(turn: String, item: String, kind: Kind, text: String = "", detail: String = "",
                 status: String = "", paths: [String] = [], duration: Int? = nil, exitCode: Int? = nil) {
@@ -28,8 +30,14 @@ public struct TranscriptItem: Identifiable, Equatable, Sendable {
         self.exitCode = exitCode
     }
 
-    public var running: Bool { status == "inProgress" || status == "running" }
+    public var running: Bool { status == "inProgress" || status == "running" || status == "in_progress" || status == "generating" }
     public var failed: Bool { ["declined", "failed", "error", "interrupted", "cancelled", "disconnected"].contains(status) || (exitCode ?? 0) != 0 }
+
+    fileprivate mutating func checkRepetition(in final: TranscriptItem) {
+        guard isCommentary, !text.isEmpty, turnID == final.turnID, final.kind == .assistant,
+              !final.isCommentary, !final.running, !final.failed else { return }
+        repeatedInFinal = final.text == text || final.text.hasPrefix(text + "\n")
+    }
 
     static func bounded(_ value: String) -> String {
         guard value.utf8.count > 256 * 1024 else { return value }
@@ -55,7 +63,7 @@ public struct TranscriptItem: Identifiable, Equatable, Sendable {
             kind = .user
             text = raw["content"].array.compactMap { part -> String? in
                 switch part["type"] {
-                case "text": return part["text"].string
+                case "text": return part["text"].string.map(TaskMode.displayText)
                 case "localImage", "localAudio": return part["path"].string.map { "附件 · " + URL(fileURLWithPath: $0).lastPathComponent }
                 case "image": return "图片附件"
                 case "skill", "mention": return part["name"].string.map { "@" + $0 }
@@ -91,7 +99,14 @@ public struct TranscriptItem: Identifiable, Equatable, Sendable {
             detail = Self.bounded(failure ?? output.joined(separator: "\n"))
         case "webSearch": text = "搜索 · " + (raw["query"].string ?? "")
         case "imageView": text = "查看图片"; detail = raw["path"].string ?? ""
-        case "imageGeneration": text = "生成图片"
+        case "imageGeneration":
+            kind = .image
+            text = "生成图片"
+            image = GeneratedImage(raw)
+            if let failure = raw["failure"]["type"].string {
+                status = "failed"
+                detail = failure == "usageLimitExceeded" ? "图片生成额度已用尽。" : "图片生成失败（\(failure)）。"
+            }
         case "contextCompaction": text = "压缩上下文"
         case "enteredReviewMode", "exitedReviewMode": text = raw["review"].string ?? "代码审查"
         default: return nil // Do not display or persist hidden reasoning or raw model frames.
@@ -145,6 +160,12 @@ public struct Transcript: Sendable {
                 older.finish(turn)
             }
         }
+        if items.isEmpty {
+            items = older.items
+            index = older.index
+            revision += 1
+            return
+        }
         let existing = Set(items.map(\.id))
         items.insert(contentsOf: older.items.filter { !existing.contains($0.id) }, at: 0)
         index = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
@@ -162,6 +183,11 @@ public struct Transcript: Sendable {
         } else {
             index[item.id] = items.count
             items.append(item)
+        }
+        if item.kind == .assistant, !item.running, !item.isCommentary,
+           let i = index[item.id], i > 0, items[i - 1].isCommentary {
+            let final = items[i]
+            items[i - 1].checkRepetition(in: final)
         }
         revision += 1
     }
@@ -222,7 +248,10 @@ public struct Transcript: Sendable {
             } else if items[i].kind == .assistant || items[i].kind == .plan {
                 items[i].text.append(delta)
             } else {
-                items[i].detail = TranscriptItem.bounded(items[i].detail + delta)
+                items[i].detail.append(delta)
+                if items[i].detail.utf8.count > 256 * 1024 {
+                    items[i].detail = TranscriptItem.bounded(items[i].detail)
+                }
             }
             revision += 1
         default: break

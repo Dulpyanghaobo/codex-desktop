@@ -1,15 +1,18 @@
 import SwiftUI
 import StudioCore
 
-struct MessageView: View {
+struct MessageView: View, Equatable {
     let item: TranscriptItem
     var body: some View {
         switch item.kind {
         case .user: UserText(text: item.text)
-        case .assistant, .plan:
-            if !item.text.isEmpty {
+        case .image: GeneratedImageView(item: item)
+        case .plan: PlanMessage(item: item)
+        case .assistant:
+            if !item.text.isEmpty && !item.repeatedInFinal {
                 VStack(alignment: .leading, spacing: 10) {
                     MarkdownView(text: item.text)
+                        .foregroundStyle(item.isCommentary ? Color.secondary : .primary)
                     if !item.running && !item.isCommentary {
                         CopyButton(text: item.text, title: "复制回复")
                     }
@@ -22,6 +25,39 @@ struct MessageView: View {
                 .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         default: ToolRow(item: item)
         }
+    }
+}
+
+private struct PlanMessage: View {
+    @Environment(StudioStore.self) private var studio
+    let item: TranscriptItem
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack {
+                Label(item.running ? "正在制定计划" : item.failed ? "未完成的计划" : "实施计划",
+                      systemImage: TaskMode.plan.symbol).font(.headline)
+                Spacer()
+                if !item.text.isEmpty { CopyButton(text: item.text, title: "复制计划") }
+            }
+            MarkdownView(text: item.text)
+            if !item.running && !item.failed && !item.text.isEmpty, let session = studio.selected,
+               session.transcript.items.last(where: { $0.kind == .plan || $0.kind == .user })?.id == item.id {
+                Divider()
+                HStack {
+                    Button("按计划实施", systemImage: "arrow.right.circle") {
+                        studio.implementPlan(in: session, turn: item.turnID)
+                    }.buttonStyle(.borderedProminent).disabled(session.busy)
+                    Button("调整计划") { studio.perform(.plan, in: session) }.disabled(session.busy)
+                    Spacer()
+                    ViewThatFits(in: .horizontal) {
+                        Text("先填入输入框，确认后发送").font(.caption).foregroundStyle(.secondary).fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
+            }
+        }
+        .padding(17).background(.primary.opacity(0.026), in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).stroke(.primary.opacity(0.1)))
     }
 }
 
@@ -119,15 +155,7 @@ struct MarkdownView: View {
         let blocks = MarkdownBlock.parse(text)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks.indices, id: \.self) { i in
-                switch blocks[i] {
-                case .code(let language, let code): CodeBlock(language: language, content: code)
-                case .paragraph(let value, let level):
-                    Text((try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-                         ?? AttributedString(value))
-                        .textSelection(.enabled)
-                        .font(level == 0 ? .system(size: 14) : level == 1 ? .title2.bold() : .title3.bold())
-                        .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-                }
+                MarkdownElement(block: blocks[i]).equatable()
             }
         }
         .environment(\.openURL, OpenURLAction { url in

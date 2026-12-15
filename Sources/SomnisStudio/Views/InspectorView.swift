@@ -68,12 +68,18 @@ struct InspectorView: View {
             VStack(alignment: .leading, spacing: 14) {
                 LabeledContent("任务状态", value: session.status)
                 LabeledContent("操作范围", value: session.access.title)
-                LabeledContent("审批人", value: "用户")
+                LabeledContent("命令审批", value: session.access == .fullAccess ? "已跳过 · YOLO" : "用户确认")
+                LabeledContent("任务模式", value: (session.active ? session.runningMode : session.mode).title)
                 LabeledContent("所选模型", value: session.modelID)
                 if let model = session.transcript.routedModel {
                     LabeledContent("本轮切换至", value: model)
                 }
                 if !session.effort.isEmpty { LabeledContent("推理强度", value: effortLabel(session.effort)) }
+                Button("查看账户额度", systemImage: "gauge.with.dots.needle.67percent") { studio.openSettings() }
+                    .buttonStyle(.link)
+                if let thread = session.threadID {
+                    ThreadCostView(thread: thread).id(thread + String(studio.usage.version))
+                }
                 if let usage = session.transcript.usage {
                     Divider()
                     Text("Token 用量").font(.callout.weight(.medium))

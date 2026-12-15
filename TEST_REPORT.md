@@ -1,4 +1,63 @@
-# SOMNIS Studio 1.0.0 本机验收记录
+# SOMNIS Studio 1.1.0 本机验收记录
+
+2026-12-15 · Apple Silicon · 构建号 2
+
+**正式包可启动。68 项测试通过，无失败、无跳过。** 其中应用状态测试 10 项、核心测试 58 项，包含真实 Codex、只读账户和项目沙箱测试。另对独立项目的修改运行了 12 个 Swift 用例。下方保留 1.0 的原始验收记录，旧版本截图与测试数量仅代表当时的版本。
+
+## 本轮复测
+
+| 检查 | 结果 |
+| --- | --- |
+| 本机环境 | macOS 27.2.1 arm64，Swift 6.4，Xcode 27.0（27A266a），Command Line Tools 27.2.0.0.1792721180 |
+| 本机协议 | 对 Homebrew CLI 0.174.0 和当前 App Server 0.177.4 分别导出实验性 JSON Schema。`Scripts/verify-protocol.sh` 各核对 60 个方法及 229 个字段 |
+| 应用构建 | `./build.sh ui-test` 与 `./build.sh release` 成功。`source Scripts/toolchain.sh` 后执行 `xcrun swift build -c release -Xswiftc -warnings-as-errors` 通过 |
+| 正式包 | `plutil -lint`、`codesign --verify --deep --strict` 通过，Mach-O arm64。检查可执行文件不包含 QA 截图、驱动或归档测试入口 |
+| 启动与退出 | `Scripts/verify-launch.sh` 经 LaunchServices 打开 `dist/SOMNIS Studio.app` 并正常退出，跟踪 8 个进程，退出后无残留 |
+| 自动化 | `SOMNIS_LIVE_TESTS=1 Scripts/test.sh` 两个 XCTest 目标均通过。测试日志只显示账户查询类别及通过状态，不打印账户邮箱、余额和历史统计 |
+| 真实开发 | 新建临时目录，标记文件读取、命令审批、流式回复、断开后按官方历史恢复、停止、暂停与清除目标、Skills 和 MCP 发现、归档及恢复均通过。审批仅对明确匹配测试目录和读取临时标记的单一命令放行 |
+| 隔离 | 窗口使用单独的 QA 包 ID、偏好与临时索引，精简 PATH 启动。截图限定为本进程窗口。正式包未编入驱动。未修改用户的 Codex 配置和系统设置 |
+
+## 用量与设置
+
+- 登录沿用 Codex ChatGPT 会话。分别核对 `account/rateLimits/read` 和 `account/usage/read`，本机实际返回一个周窗口、重置时间、积分、重置次数和按日 Token 记录。兼容快照与以额度池为键的结果按 ID 去重。7 天、30 天和 90 天窗口均实际切换检查过。用户余额与账号数据未纳入版本库。[用量页，隐藏数值](Screenshots/27-usage-private.png)
+- 测试侧栏入口、⇧⌘U、`/usage`、⌘,、搜索 `Usage` 后回车、右上角隐藏按钮、Esc 返回和原会话草稿保留。在 820 点宽的深色窗口中复测侧栏缩窄后仍能完整显示额度和日期。检查按 Return 换行、⌘Return 提交命令。[键盘与分类侧栏](Screenshots/28-settings.png)
+- 单独请求当前会话费用时 `threadUsage` 未提供。真实窗口显示「未提供」，没有将空值计成零。多额度池、用量上限、积分精度、日统计去重和账户变化期间丢弃旧请求结果由单元测试验证。最初一次实机账户读取未成功，缺少定位具体原因的日志。随后连续三次只读测试通过，补充临时故障重试及不重试鉴权、限流等错误的测试后，完整套件通过。
+- 实际读取账户安全提醒、语音、记忆状态、插件、应用连接。真实窗口归档独立 `plan` 项目的一条会话，再点「恢复到侧栏」并重新打开计划。未修改外部账户偏好，未执行购买、重置、密码或家长控制操作。
+- [官方用量说明](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits) · [官方设置说明](https://learn.chatgpt.com/docs/reference/settings) · [App Server 协议](https://developers.openai.com/codex/app-server)
+
+## 模型、生成图片、目标与计划
+
+| 路径 | 真实结果 |
+| --- | --- |
+| 选择模型 | 0.174.0 的可见列表在不同查询中出现差异。0.177.4 在精简 PATH 的窗口测试中返回 GPT-6.3-Astra 为默认模型。输入 `6.3 astra` 能筛选并回车选中，草稿不被写入搜索词。[模型列表](Screenshots/21-models.png) |
+| 任务入口 | 从 [新任务](Screenshots/19-new-task.png) 和 [加号](Screenshots/20-plus.png) 进入创作与开发操作。项目搜索定位到 `Clock.swift`，支持回车引用。剪贴板转换使用进程专用测试剪贴板和图像数据验证 |
+| 生成与追问 | 临时 `Moonlight` 项目通过内置工具生成 1,672 × 941 PNG，2,746,205 字节。放大预览、恢复历史、用作参考图和发起图片追问均已检查。回答识别出右侧月亮和小船。[参考图草稿](Screenshots/23-reference.png) · [真实回复](Screenshots/26-image-followup.png) |
+| Goal | 从 [新会话创建目标](Screenshots/22-create-goal.png)，在 `FocusLab` 验证只读目标完成和恢复。实测一次目标消耗超过所填预算，界面明确说明预算可能超出 |
+| Plan 与代码 | [正式计划模式](Screenshots/25-plan.png) 返回步骤。`ClockKit` 通过「按计划实施」进入编辑草稿，确认后修改 `Clock.swift`，审批执行 `git diff --check`。磁盘差异为新增 6 行、删除 1 行。独立编译验证含 `Int.min`、`Int.max` 在内的 12 个秒数格式化用例。[实施与差异](Screenshots/24-plan-changes.png) |
+| YOLO | 实际打开 [权限菜单](Screenshots/29-access.png) 和 [二次确认](Screenshots/30-yolo-confirm.png) 后取消，权限保持在项目内。仅在临时线程校验完全访问参数，不发送该模式的真实模型任务。授权隔离和请求参数用状态测试及本地协议回显验证 |
+
+## 本机性能复测
+
+`Scripts/benchmark.sh` 以优化编译运行固定的内存数据，列出五次运行中位数。基线和当前版本在同一台 Mac 上执行，未计入模型推理、网络和窗口绘制。数据只说明相应测试负载的变化。
+
+| 工作负载 | 1.0 代码 | 1.1 最终复测 |
+| --- | ---: | ---: |
+| 8,192 个 128 字节命令输出片段 | 32.72 ms | 5.75 ms |
+| 4,096 个消息片段直接写入会话 | 0.54 ms | 0.56 ms |
+| JSONL 解析到 1,000 个历史条目 | 16.50 ms | 16.60 ms |
+
+另一次 1.1 命令测试中位数为 9.45 ms。长命令输出处理明显改善，普通文本和历史解析未观察到明显提速。给连续单流片段分配 1,024 ms 的模拟到达时间，4,096 个片段合并为 42 次投递。首个片段立即提交，审批、回复、跨会话和完成事件不跨越合并边界。此项为可复现的合并策略检查，未用作真实模型输出或帧率测量。
+
+## 验证范围
+
+- 使用原生窗口控件和 LaunchServices，未人工双击 Finder 或代用户完成系统文件选择器的最终确认。未更改 macOS 通知授权。没有启动真实的 YOLO 命令，也没有启用额外付费速度。
+- 服务端功能与账号权限可能变化。仅返回文件 ID 且没有可读图像时显示不可用提示。设置中的受托管项目提供官方入口或说明，不在本机模拟账单、密码和安全状态。截图来自本轮不同构建阶段，余额和历史趋势的原始截图仅保留在本机。
+- 复验命令与用户操作路径见 [README](README.md)。
+
+---
+
+## 1.0.0 原始验收记录
+
 
 2026-12-14 · Apple Silicon · 构建号 1
 

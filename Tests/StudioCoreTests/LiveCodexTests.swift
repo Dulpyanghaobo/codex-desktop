@@ -4,11 +4,51 @@ import XCTest
 
 /// Opt in explicitly. Uses only a newly created directory, no project settings or stored credentials.
 @MainActor final class LiveCodexTests: XCTestCase {
+    func testReadOnlyAccountPages() async throws {
+        guard ProcessInfo.processInfo.environment["SOMNIS_LIVE_TESTS"] == "1" ||
+                ProcessInfo.processInfo.environment["SOMNIS_ACCOUNT_TESTS"] == "1" else {
+            throw XCTSkip("Set SOMNIS_ACCOUNT_TESTS=1 for read-only account tests")
+        }
+        let folder = try ProjectScope.canonical(FileManager.default.temporaryDirectory)
+            .appendingPathComponent("SomnisStudio-Account-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let client = CodexClient()
+        var stage = "connect"
+        do {
+            try await client.connect(workingDirectory: folder)
+            stage = "quota"
+            async let limits = client.quota()
+            async let history = client.activity()
+            let quota = try await limits
+            stage = "daily activity"
+            let activity = try await history
+            XCTAssertFalse(quota.pools.isEmpty)
+            XCTAssertTrue(quota.pools.flatMap(\.windows).allSatisfy { (0...100).contains($0.remaining) })
+            XCTAssertEqual(Set(activity.days.map(\.id)).count, activity.days.count)
+            XCTAssertTrue(activity.days.map(\.id) == activity.days.map(\.id).sorted())
+            print("Live account · snapshot, daily history and credit fields parsed")
+            for kind in [AccountDetail.security, .voices, .memory, .plugins, .connections] {
+                stage = String(describing: kind)
+                let rows = try await client.accountDetails(kind)
+                XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+                XCTAssertTrue(rows.allSatisfy { !$0.name.isEmpty })
+                print("Live account · \(kind) read OK")
+            }
+            await client.disconnect()
+        } catch {
+            await client.disconnect()
+            let codes = ["timeout", "timed out", "超时", "429", "500", "502", "503", "401", "403", "not available", "network"]
+            let hints = codes.filter { error.localizedDescription.localizedCaseInsensitiveContains($0) }
+            throw StudioError("Account test · \(stage) failed (\((error as? StudioError)?.code ?? 0), \(hints.joined(separator: ", "))).")
+        }
+    }
+
     func testRealTurnResumeAndInterrupt() async throws {
         guard ProcessInfo.processInfo.environment["SOMNIS_LIVE_TESTS"] == "1" else {
             throw XCTSkip("Set SOMNIS_LIVE_TESTS=1 to run real Codex turns")
         }
-        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let folder = try ProjectScope.canonical(FileManager.default.temporaryDirectory)
             .appendingPathComponent("SomnisStudio-Live-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -23,11 +63,21 @@ import XCTest
             let (catalog, account) = try await (models, auth)
             XCTAssertFalse(account.needsLogin)
             let model = try XCTUnwrap(catalog.first(where: \.isDefault) ?? catalog.first)
+            let features = await client.features()
+            print("Live features · plans \(features.plans) · goals \(features.goals) · images \(features.images) · full profile allowed \(features.fullAccess)")
+            let files = try await client.findFiles("note", in: folder, token: UUID().uuidString)
+            XCTAssertEqual(files.map(\.name), ["note.txt"])
             let summary = try await client.openThread(in: folder, model: model.id, access: .workspace)
             let thread = summary.id
             print("Live test · \(model.id) · \(folder.lastPathComponent)")
             let initialGoal = try await client.goal(thread: thread)
             XCTAssertNil(initialGoal)
+            if features.goals {
+                let goal = try await client.setGoal(thread: thread, objective: "暂停的测试目标，请勿执行", status: "paused")
+                XCTAssertEqual(goal.status, "paused")
+                try await client.clearGoal(thread: thread)
+                print("Live goal before first turn · paused / cleared")
+            }
             var completions = [String: String]()
             var delta = "", commands = 0, approvals = 0
             let handleEvent: (CodexEvent) -> Void = { event in
@@ -106,6 +156,28 @@ import XCTest
             let counts = try await (skills.count, servers.count)
             print("Live discovery · \(counts.0) skills · \(counts.1) MCP servers")
             client.onEvent = nil
+            await client.disconnect()
+            // Only archive this test's own, newly created, inactive thread.
+            try await client.connect(workingDirectory: folder)
+            let current = try await client.threads(in: folder, only: thread)
+            guard current.data.count == 1, current.data[0].id == thread, !current.data[0].active else {
+                throw StudioError("The live fixture is not inactive in the expected project")
+            }
+            try await client.archive(thread: thread)
+            do {
+                let archived = try await client.threads(in: folder, only: thread, archived: true)
+                XCTAssertEqual(archived.data.map(\.id), [thread])
+                let visible = try await client.threads(in: folder, only: thread)
+                XCTAssertTrue(visible.data.isEmpty)
+            } catch {
+                _ = try? await client.unarchive(thread: thread, in: folder)
+                throw error
+            }
+            let restored = try await client.unarchive(thread: thread, in: folder)
+            XCTAssertEqual(restored.id, thread)
+            let afterRestore = try await client.threads(in: folder, only: thread)
+            XCTAssertEqual(afterRestore.data.map(\.id), [thread])
+            print("Live archive · scoped list, archive, visibility and restore OK")
             await client.disconnect()
         } catch {
             client.onEvent = nil

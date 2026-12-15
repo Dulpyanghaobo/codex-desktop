@@ -27,17 +27,26 @@ import StudioCore
     }
     var updated = Date()
     var modelID: String = ""
+    var pickedModel = false
     var effort = ""
+    var tierForTurn: String?
     var access = AccessMode.workspace
+    var mode = TaskMode.standard
+    var popover: ComposerPopover?
+    var runningMode = TaskMode.standard
+    var goalDraft = ""
+    var goalBudget = ""
     var draft = ""
     var transcript = Transcript()
     var starting = false
     var loading = false
+    var archiving = false
     var loaded = false
     var resumed = false
     var nextCursor: String?
     var turnID: String?
     var stopRequested = false
+    @ObservationIgnored var interruptPending: UUID?
     var activeSince: Date?
     var error: String?
     var approvals: [Approval] = []
@@ -46,6 +55,8 @@ import StudioCore
     var unread = false
     var pendingText = ""
     var attachments: [URL] = []
+    var referenceImage: GeneratedImage.Preview?
+    var preparingImage = false
     var skill: JSON?
     var previewFile: ProjectEntry?
     var lastResult = ""
@@ -54,9 +65,22 @@ import StudioCore
     var status: String {
         if !approvals.isEmpty { return "等待确认" }
         if stopRequested { return "正在停止" }
+        if starting && turnID == nil { return resumed ? "正在提交任务" : "正在准备会话" }
         if loading { return "载入会话" }
-        if starting && turnID == nil { return "准备任务" }
-        if turnID != nil { return "运行中" }
+        if let turnID {
+            if !pendingText.isEmpty { return "已提交，等待 Codex 响应" }
+            if let last = transcript.items.last, last.turnID == turnID && last.running {
+                switch last.kind {
+                case .command: return "执行命令"
+                case .patch: return "修改文件"
+                case .image: return "正在生成图片"
+                case .plan: return "正在制定计划"
+                case .assistant: return "正在回复"
+                default: break
+                }
+            }
+            return runningMode == .plan ? "正在规划" : "运行中"
+        }
         if goal?.active == true { return "目标进行中" }
         if error != nil { return "需要检查" }
         return lastResult.isEmpty ? "就绪" : lastResult
@@ -82,8 +106,12 @@ import StudioCore
         starting = false
         pendingText = ""
         stopRequested = false
+        interruptPending = nil
         activeSince = nil
         resumed = false
+        access = access.restored
+        tierForTurn = nil
+        popover = nil
         approvals.removeAll()
         supportsGoals = false
         goal = nil

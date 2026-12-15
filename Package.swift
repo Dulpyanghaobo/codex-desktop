@@ -9,6 +9,7 @@ let package = Package(
         .target(name: "StudioCore"),
         .executableTarget(name: "SomnisStudio", dependencies: ["StudioCore"],
                           linkerSettings: [.linkedFramework("AVKit")]),
-        .testTarget(name: "StudioCoreTests", dependencies: ["StudioCore"])
+        .testTarget(name: "StudioCoreTests", dependencies: ["StudioCore"]),
+        .testTarget(name: "StudioStateTests", dependencies: ["StudioCore", "SomnisStudio"])
     ]
 )

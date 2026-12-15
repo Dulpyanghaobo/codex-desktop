@@ -5,7 +5,9 @@ import Foundation
 struct SessionPermissions: Sendable {
     private let prefix = "somnis-" + UUID().uuidString.lowercased()
 
-    func id(for mode: AccessMode) -> String { prefix + "-" + mode.rawValue }
+    func id(for mode: AccessMode) -> String {
+        mode == .fullAccess ? ":danger-full-access" : prefix + "-" + mode.rawValue
+    }
 
     func configuration(executable: String) -> JSON {
         // Avoid the /usr/bin/xcrun shims, which need a writable cache outside the project.
@@ -20,7 +22,7 @@ struct SessionPermissions: Sendable {
         ]
         if let developer { shell["DEVELOPER_DIR"] = .string(developer) }
         var profiles: [String: JSON] = [:]
-        for mode in AccessMode.allCases {
+        for mode in AccessMode.protectedModes {
             var fs: [String: JSON] = [
                 ":minimal": "read",
                 ":workspace_roots": [
@@ -47,10 +49,10 @@ struct SessionPermissions: Sendable {
     func verify(_ result: JSON, mode: AccessMode, directory: URL) throws {
         let roots = result["runtimeWorkspaceRoots"].array
         guard roots.count == 1, ProjectScope.matches(roots.first?.string, directory),
-              result["approvalPolicy"] == "untrusted", result["approvalsReviewer"] == "user",
+              result["approvalPolicy"] == mode.approvalPolicy, result["approvalsReviewer"] == "user",
               result["activePermissionProfile"]["id"].string == id(for: mode),
               result["sandbox"] == mode.policy else {
-            throw StudioError("Codex 未确认项目范围、只读限制或人工审批。请检查 CLI 版本与本机权限策略。")
+            throw StudioError("Codex 未确认当前项目和所选权限，任务未发送。请检查 CLI 版本与本机权限策略。")
         }
     }
 }

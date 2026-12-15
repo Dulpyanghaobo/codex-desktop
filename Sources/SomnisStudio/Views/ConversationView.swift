@@ -7,26 +7,26 @@ struct ConversationView: View {
     @State private var follow = true
     @State private var farFromBottom = false
 
-    private var empty: Bool { session.transcript.items.isEmpty && session.threadID == nil && !session.active }
+    private var empty: Bool { session.threadID == nil && !session.active && session.goal == nil }
 
     var body: some View {
         VStack(spacing: 0) {
             if empty {
                 Spacer(minLength: 10)
-                VStack(spacing: 11) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 27, weight: .medium)).foregroundStyle(.secondary)
-                    Text("今天想开发什么？").font(.system(size: 26, weight: .semibold))
-                    Label(session.root.lastPathComponent, systemImage: "folder")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                .padding(.bottom, 30)
+                NewTaskHeader(session: session).padding(.bottom, 23)
             } else {
                 timeline
             }
             VStack(spacing: 12) {
+                if let goal = session.goal { GoalSummary(session: session, goal: goal) }
                 if let error = session.error {
-                    ProblemBanner(message: error, action: "关闭") { session.error = nil }
+                    ProblemBanner(message: error, action: session.loaded ? "关闭" : "重试") {
+                        session.error = nil
+                        if !session.loaded { Task { await studio.loadHistory(session) } }
+                    }
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                } else if studio.models.isEmpty, let error = studio.modelError {
+                    ProblemBanner(message: error, action: "刷新模型") { Task { await studio.refreshModels() } }
                         .clipShape(RoundedRectangle(cornerRadius: 9))
                 }
                 if let approval = session.approvals.first {
@@ -34,9 +34,14 @@ struct ConversationView: View {
                 }
                 Composer(session: session)
             }
-            .frame(maxWidth: empty ? 705 : 830)
-            .padding(.horizontal, 26).padding(.bottom, empty ? 0 : 20)
-            if empty { Spacer(minLength: 16); Spacer().frame(height: 78) }
+            .frame(maxWidth: empty ? 736 : 830)
+            .padding(.horizontal, 23).padding(.bottom, empty ? 0 : 20)
+            .zIndex(1)
+            if empty {
+                QuickActions(session: session).padding(.top, 16)
+                Spacer(minLength: 12)
+                Spacer().frame(height: 65)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -59,7 +64,7 @@ struct ConversationView: View {
                             }.buttonStyle(.link).frame(maxWidth: .infinity)
                         }
                         ForEach(session.transcript.items) { item in
-                            MessageView(item: item)
+                            MessageView(item: item).equatable()
                         }
                         if !session.pendingText.isEmpty { UserText(text: session.pendingText) }
                         if session.active || session.goal?.active == true {
@@ -104,7 +109,8 @@ struct ConversationView: View {
                 .onChange(of: session.transcript.revision, initial: true) { _, _ in
                     if follow { proxy.scrollTo("end", anchor: .bottom) }
                 }
-                .task(id: TailLayout(size: geometry.size, revision: session.transcript.revision, loading: session.loading)) {
+                .task(id: TailLayout(size: geometry.size, count: session.transcript.items.count,
+                                     loading: session.loading, active: session.active)) {
                     // LazyVStack's estimates change after wrapping Markdown and resizing
                     // the inspector. Re-anchor after the layout pass, unless the reader scrolled.
                     guard follow else { return }
@@ -121,8 +127,9 @@ struct ConversationView: View {
 
 private struct TailLayout: Equatable {
     let size: CGSize
-    let revision: Int
+    let count: Int
     let loading: Bool
+    let active: Bool
 }
 
 private struct ScrollIntent: NSViewRepresentable {

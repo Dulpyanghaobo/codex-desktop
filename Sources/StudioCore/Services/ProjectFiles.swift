@@ -23,6 +23,19 @@ public struct ProjectEntry: Hashable, Identifiable, Sendable {
 public enum ProjectFiles {
     public static let imageInputLimit = 20 * 1024 * 1024
 
+    static func matches(_ results: [JSON], in root: URL) -> [ProjectEntry] {
+        var visited = Set<String>()
+        return results.prefix(100).compactMap { row -> ProjectEntry? in
+            guard row["match_type"] == "file", row["root"].string == root.path,
+                  let path = row["path"].string, !path.isEmpty, !path.hasPrefix("/"), !path.utf8.contains(0),
+                  !path.split(separator: "/").contains(where: { $0 == ".." || ProjectScope.isPrivate(String($0)) }),
+                  visited.insert(path).inserted else { return nil }
+            let url = root.appendingPathComponent(path)
+            guard let file = try? validate(url, in: root), file.path == url.path else { return nil }
+            return ProjectEntry(url: file, directory: false)
+        }
+    }
+
     /// Recheck the original selection at submission. A draft can outlive an edit,
     /// a symlink change, a model change or even a branch switch.
     public static func attachmentInput(_ url: URL, in root: URL, acceptsImages: Bool) throws -> JSON {

@@ -71,6 +71,19 @@ import StudioCore
                 print("QA native panel shown at fixture, then cancelled")
             } else { studio.addProject(folder) }
         case "new": studio.newTask()
+        case "features":
+            print("QA features", studio.features, "models", studio.models.map(\.id),
+                  "model", session?.modelID ?? "-", "mode", session?.mode.rawValue ?? "-",
+                  "access", session?.access.rawValue ?? "-", "account", studio.auth?.type ?? "-",
+                  studio.client.userAgent.components(separatedBy: " ").first ?? "-")
+        case "images":
+            guard let session, let thread = session.threadID else { return }
+            for item in session.transcript.items where item.kind == .image {
+                if let image = item.image {
+                    let value = try await image.preview(in: session.root, thread: thread)
+                    print("QA generated image", item.status, value.width, value.height, value.type, value.data.count)
+                }
+            }
         case "select":
             if let i = Int(argument), studio.sessions.indices.contains(i) { studio.select(studio.sessions[i]) }
         case "model":
@@ -81,7 +94,8 @@ import StudioCore
             if let session, studio.model(for: session)?.efforts.contains(argument) == true { session.effort = argument }
         case "draft": session?.draft = argument
         case "type":
-            guard let editor = (window.attachedSheet ?? NSApp.keyWindow ?? window).firstResponder as? NSTextView else {
+            let popover = window.childWindows?.first { $0.isVisible && $0.firstResponder is NSTextView }
+            guard let editor = (window.attachedSheet ?? popover ?? NSApp.keyWindow ?? window).firstResponder as? NSTextView else {
                 throw StudioError("请先选择输入区域")
             }
             editor.insertText(argument, replacementRange: editor.selectedRange())
@@ -93,7 +107,36 @@ import StudioCore
                 studio.inspectorOpen = true
             } else { studio.inspectorOpen = false }
         case "style": studio.preferences.set(argument, forKey: "appearance")
-        case "settings": studio.settingsOpen.toggle()
+        case "settings":
+            if let page = SettingsPage(rawValue: argument) { studio.openSettings(page) }
+            else if studio.settingsOpen { studio.closeSettings() }
+            else { studio.openSettings() }
+        case "privacy": studio.preferences.set(argument == "on", forKey: "hideUsage")
+        case "archive-fixture":
+            // Restricted to explicitly designated, isolated test projects.
+            guard let session, let expected = ProcessInfo.processInfo.environment["SOMNIS_QA_ARCHIVE_ROOT"],
+                  let id = session.threadID, studio.canArchive(session),
+                  try ProjectScope.canonical(URL(fileURLWithPath: expected)) == session.root,
+                  session.root.path.hasPrefix(try ProjectScope.canonical(FileManager.default.temporaryDirectory).path + "/Somnis")
+            else { throw StudioError("请选择独立测试会话") }
+            await studio.archive(session)
+            print("QA archived", studio.sessionsByThread[id] == nil)
+        case "shortcut":
+            let key: (UInt16, String, NSEvent.ModifierFlags)
+            switch argument {
+            case "usage": key = (32, "u", [.command, .shift])
+            case "settings": key = (43, ",", .command)
+            case "refresh": key = (15, "r", .command)
+            case "escape": key = (53, "\u{1b}", [])
+            default: throw StudioError("未知快捷键")
+            }
+            sendKey(to: window, modifiers: key.2, text: key.1, code: key.0)
+        case "usage-info":
+            let usage = studio.usage
+            print("QA usage", studio.settingsOpen ? studio.settingsPage.rawValue : "closed",
+                  "pools", usage.quota.value?.pools.count ?? -1, "windows", usage.quota.value?.main?.windows.count ?? -1,
+                  "credits", usage.quota.value?.balance != nil, "days", usage.activity.value?.days.count ?? -1,
+                  "failed", usage.quota.failed, usage.activity.failed, "loading", usage.quota.loading, usage.activity.loading)
         case "activate":
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
@@ -150,7 +193,7 @@ import StudioCore
             guard parts.count == 2 else { return }
             let target: NSWindow
             if cmd == "popover" {
-                guard let child = window.childWindows?.first(where: { $0.isVisible && $0.frame.width > 300 }) else {
+                guard let child = window.childWindows?.first(where: { $0.isVisible && $0.frame.width > 160 }) else {
                     throw StudioError("未找到弹出窗口")
                 }
                 target = child
@@ -164,7 +207,8 @@ import StudioCore
             }
         case "enter":
             let modifiers: NSEvent.ModifierFlags = argument == "shift" ? .shift : argument == "cmd" ? .command : []
-            sendReturn(to: window, modifiers: modifiers)
+            let popover = window.childWindows?.first { $0.isVisible && $0.firstResponder is NSTextView }
+            sendKey(to: window.attachedSheet ?? popover ?? window, modifiers: modifiers, text: "\r", code: 36)
         case "info":
             print("QA window \(window.frame.size) · \(studio.state) · PID \(studio.client.pid ?? -1) · \(studio.sessions.count) sessions · \(studio.running.count) active")
             print("QA controls", "promptCount", studio.prompts.count, "sheet", window.attachedSheet?.frame.size ?? .zero, "disabled", studio.disabledMCP.count)
@@ -181,12 +225,12 @@ import StudioCore
         print("QA · \(cmd) done")
     }
 
-    private static func sendReturn(to window: NSWindow, modifiers: NSEvent.ModifierFlags) {
+    private static func sendKey(to window: NSWindow, modifiers: NSEvent.ModifierFlags, text: String, code: UInt16) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let key = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                         context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-                                         isARepeat: false, keyCode: 36) { NSApp.postEvent(key, atStart: false) }
+                                         context: nil, characters: text, charactersIgnoringModifiers: text,
+                                         isARepeat: false, keyCode: code) { NSApp.postEvent(key, atStart: false) }
         }
     }
 
@@ -202,7 +246,9 @@ import StudioCore
                     config.showsCursor = false
                     config.ignoreShadowsSingleWindow = true
                     config.includeChildWindows = true
-                    config.width = Int(window.frame.width) * scale; config.height = Int(window.frame.height) * scale
+                    let factor = min(scale, max(1, Int(filter.pointPixelScale)))
+                    config.width = Int(window.frame.width) * factor
+                    config.height = Int(window.frame.height) * factor
                     let cg = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                     let rep = NSBitmapImageRep(cgImage: cg)
                     try rep.representation(using: .png, properties: [:])?.write(to: file)

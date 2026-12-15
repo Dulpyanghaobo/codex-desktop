@@ -16,6 +16,25 @@ import XCTest
         return c
     }
 
+    func testUsageReadRetriesOneTemporaryErrorAndDoesNotConsumeResets() async throws {
+        let client = try await launch(#"""
+        read -r line
+        printf '{"method":"observed","params":%s}\n' "$line"
+        printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"temporary network timeout"}}'
+        read -r line
+        printf '{"method":"observed","params":%s}\n' "$line"
+        printf '%s\n' '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":35}}}}'
+        cat >/dev/null
+        """#)
+        var frames: [JSON] = []
+        client.onEvent = { event in if event.method == "observed" { frames.append(event.params) } }
+        let quota = try await client.quota()
+        await client.disconnect()
+        XCTAssertEqual(quota.main?.windows.first?.remaining, 65)
+        XCTAssertEqual(frames.map { $0["method"] }, ["account/rateLimits/read", "account/rateLimits/read"])
+        XCTAssertTrue(frames.allSatisfy { $0["params"] == ["excludeResetCreditDetails": true] })
+    }
+
     func testReverseResponsesWithStderrPressure() async throws {
         let client = try await launch(#"""
         read -r a
@@ -33,6 +52,60 @@ import XCTest
         XCTAssertGreaterThanOrEqual(client.stderrBytes, 256 * 1024)
         await client.disconnect()
         XCTAssertNil(client.pid)
+    }
+
+    func testPlanAndExplicitFullAccessAreScopedToOneThreadOnWire() async throws {
+        // Inspect two serialized RPCs. The subprocess only echoes JSON and cannot run a Codex task.
+        let client = try await launch(#"""
+        for id in 2 3; do
+          read -r line
+          printf '{"method":"observed","params":%s}\n' "$line"
+          printf '{"id":%d,"result":{"turn":{"id":"ack"}}}\n' "$id"
+        done
+        cat >/dev/null
+        """#)
+        var frames: [JSON] = []
+        client.onEvent = { event in if event.method == "observed" { frames.append(event.params) } }
+        let model = try XCTUnwrap(CodexModel(["model": "chosen", "serviceTiers": [["name": "Custom", "id": "test-tier"]]]))
+        _ = try await client.send(thread: "one", input: [.textInput("test")], model: model,
+                                  effort: nil, access: .fullAccess, mode: .plan, tierForTurn: "test-tier")
+        _ = try await client.send(thread: "two", input: [.textInput("test")], model: model,
+                                  effort: nil, access: .workspace, mode: .standard)
+        await client.disconnect()
+        XCTAssertEqual(frames.map { $0["method"] }, ["turn/start", "turn/start"])
+        let one = try XCTUnwrap(frames.first)["params"]
+        XCTAssertEqual(one["permissions"], ":danger-full-access")
+        XCTAssertEqual(one["approvalPolicy"], "never")
+        XCTAssertEqual(one["approvalsReviewer"], "user")
+        XCTAssertNil(one.object["sandboxPolicy"])
+        XCTAssertEqual(one["collaborationMode"]["mode"], "plan")
+        XCTAssertEqual(one["serviceTierForTurn"], "test-tier")
+        XCTAssertNil(one.object["serviceTier"])
+        let two = try XCTUnwrap(frames.last)["params"]
+        XCTAssertEqual(two["permissions"].string, client.permissions.id(for: .workspace))
+        XCTAssertEqual(two["approvalPolicy"], "untrusted")
+        XCTAssertEqual(two["collaborationMode"]["mode"], "default")
+        XCTAssertNil(two.object["serviceTierForTurn"])
+    }
+
+    func testReaderFlushesQuietDeltaBeforeAnyResponse() async throws {
+        let client = try await launch(#"""
+        read -r line
+        for value in a b c; do
+          printf '{"method":"item/plan/delta","params":{"threadId":"t","turnId":"turn","itemId":"p","delta":"%s"}}\n' "$value"
+        done
+        read -r line
+        printf '%s\n' '{"id":2,"result":{}}' '{"id":3,"result":{}}'
+        cat >/dev/null
+        """#)
+        var text = ""
+        client.onEvent = { event in text.append(event.params["delta"].string ?? "") }
+        let pending = Task { try await client.request("start", timeout: 4) }
+        for _ in 0..<100 where text != "abc" { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(text, "abc")
+        _ = try await client.request("release")
+        _ = try await pending.value
+        await client.disconnect()
     }
 
     func testReapsChildThatIgnoresTerminationAfterServerEOF() async throws {

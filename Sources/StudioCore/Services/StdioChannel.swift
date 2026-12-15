@@ -69,18 +69,23 @@ final class StdioChannel: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async { [process, closed, replies] in
             var lines = JSONLines()
             var failed = false
-            Self.drain(output.fileHandleForReading, process: process) { chunk in
+            var batch = StreamBatch()
+            func deliver(_ frame: JSON) { stream.yield(.message(frame)) }
+            Self.drain(output.fileHandleForReading, process: process,
+                       wait: { batch.waitMilliseconds() }, timedOut: { batch.flush(emit: deliver) }) { chunk in
                 guard !failed else { return }
                 do {
                     try lines.append(chunk) { frame in
                         replies.received(frame)
-                        stream.yield(.message(frame))
+                        batch.receive(frame, emit: deliver)
                     }
                 } catch {
                     failed = true
+                    batch.flush(emit: deliver)
                     stream.yield(.failure(StudioError("无法解析 Codex 的 JSONL 输出，连接已关闭。")))
                 }
             }
+            batch.flush(emit: deliver)
             if !failed && !lines.isEmpty {
                 stream.yield(.failure(StudioError("Codex 进程中断，最后一条消息不完整。")))
             }
@@ -126,15 +131,16 @@ final class StdioChannel: @unchecked Sendable {
         }
     }
 
-    private static func drain(_ handle: FileHandle, process: Process, consume: (Data) -> Void) {
+    private static func drain(_ handle: FileHandle, process: Process, wait: () -> Int32 = { 1000 },
+                              timedOut: () -> Void = {}, consume: (Data) -> Void) {
         var bytes = [UInt8](repeating: 0, count: 64 * 1024)
         var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
         while true {
             // A grandchild may inherit a pipe after the server exits. Drain buffered
             // data but do not block on that descriptor for the grandchild's lifetime.
-            let ready = Darwin.poll(&descriptor, 1, 1000)
+            let ready = Darwin.poll(&descriptor, 1, wait())
             if ready < 0 && errno == EINTR { continue }
-            if ready == 0 && process.isRunning { continue }
+            if ready == 0 && process.isRunning { timedOut(); continue }
             guard ready > 0 else { break }
             let count = bytes.withUnsafeMutableBytes { Darwin.read(handle.fileDescriptor, $0.baseAddress, $0.count) }
             if count < 0 && errno == EINTR { continue }
