@@ -2,7 +2,11 @@
 
 一款个人使用的原生 macOS 开发工具。选择本地项目，直接和本机 Codex 对话，在同一窗口审批命令、检查文件修改和 Git Diff。应用使用 Swift 6、SwiftUI、AppKit 与 Swift Package Manager，没有第三方包依赖。
 
-**打开 [dist/SOMNIS Studio.app](dist/SOMNIS%20Studio.app)**。在 Finder 中双击即可。当前构建适用于这台 Apple Silicon Mac，使用本地临时签名，未公证。源码部署目标为 macOS 14，实际验证环境见 [测试报告](TEST_REPORT.md)。
+**[下载 Mac 应用（Apple Silicon）](https://github.com/Dulpyanghaobo/codex-desktop/releases/latest/download/SOMNIS-Studio-macOS-arm64.zip)** · [版本说明和 SHA-256 校验值](https://github.com/Dulpyanghaobo/codex-desktop/releases/latest) · [测试报告](TEST_REPORT.md)
+
+需要搭载 Apple 芯片的 Mac 和 macOS 14 或更高版本。请先在自己的 Mac 上安装 [Codex CLI](https://developers.openai.com/codex/cli/) 并登录。应用独立开发，使用你自己的 Codex 账户、权限和额度。
+
+解压下载的 ZIP，将 `SOMNIS Studio.app` 拖到「应用程序」，双击打开。此版本使用本地临时签名，未经 Apple 公证。若 macOS 提示无法验证开发者，请先核对下载来源和校验值，再阅读 [Apple 安全说明](https://support.apple.com/zh-cn/102445)。也可以[从源码构建](#构建与运行)，生成的应用位于 `dist/SOMNIS Studio.app`。
 
 **查剩余额度**　点击左下角的额度行，或按 ⇧⌘U。输入框也支持 `/usage`。加号菜单可直接选生成图片、创建目标、制定计划、项目文件和工具库。
 

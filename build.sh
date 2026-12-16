@@ -22,7 +22,15 @@ trap 'rm -rf "$stage"' EXIT
 target="$PWD/dist/$appName.app"
 app="$stage/$appName.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin/SomnisStudio" "$app/Contents/MacOS/SomnisStudio"
+executable="$app/Contents/MacOS/SomnisStudio"
+cp "$bin/SomnisStudio" "$executable"
+if [[ "$mode" == release ]]; then
+  # SwiftPM's debug map includes absolute paths. Strip only the staged copy before signing.
+  if /usr/bin/codesign -d "$executable" 2>/dev/null; then
+    /usr/bin/codesign --remove-signature "$executable"
+  fi
+  /usr/bin/xcrun strip -S -x "$executable"
+fi
 cp Resources/Info.plist "$app/Contents/Info.plist"
 cp .build/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 if [[ "$appName" == *QA ]]; then

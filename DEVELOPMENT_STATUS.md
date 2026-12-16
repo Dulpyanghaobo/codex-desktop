@@ -2,7 +2,7 @@
 
 ## 2026-12-15 · 1.1.0（2）已交付
 
-**入口**　[正式包](dist/SOMNIS%20Studio.app) · [用量与设置](README.md#账户用量和设置) · [验证记录](TEST_REPORT.md) · [窗口截图](Screenshots/)
+**入口**　[下载 1.1.0（Apple Silicon）](https://github.com/Dulpyanghaobo/codex-desktop/releases/download/v1.1.0/SOMNIS-Studio-macOS-arm64.zip) · [用量与设置](README.md#账户用量和设置) · [验证记录](TEST_REPORT.md) · [窗口截图](Screenshots/)
 
 ### 账户用量与设置
 
